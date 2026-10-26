@@ -141,6 +141,12 @@ class ViewerPage:
         self.webview.connect("load-changed", self._on_load_changed)
         self.webview.connect("decide-policy", self._on_decide_policy)
         self.webview.connect("create", self._on_create)
+        self.webview.connect("load-failed", self._on_load_failed)
+        # Older WebKitGTK releases may not expose this signal.
+        try:
+            self.webview.connect("web-process-terminated", self._on_web_process_terminated)
+        except (TypeError, ValueError):  # pragma: no cover - versionsabhaengig
+            log.debug("WebKit-Signal web-process-terminated nicht verfuegbar")
 
     # ------------------------------------------------------------ Navigation
 
@@ -160,15 +166,38 @@ class ViewerPage:
 
     # ------------------------------------------------------------- Nachrichten
 
-    def _on_load_changed(self, _webview: Any, event: Any) -> None:
+    def _on_load_changed(self, webview: Any, event: Any) -> None:
+        try:
+            uri = webview.get_uri()
+        except Exception:  # pragma: no cover - defensive
+            uri = self.index_url
+        log.debug("WebView-Ladeereignis: event=%r uri=%s", event, uri or self.index_url)
+
         finished = getattr(self.toolkit.WebKit.LoadEvent, "FINISHED", 3)
         if event != finished:
             return
         self.page_loaded = True
         if self._pending is not None:
-            self._push(self._pending)
+            payload = self._pending
+            source = payload.get("path") or payload.get("fileName") or payload.get("kind", "unbekannt")
+            text = payload.get("text")
+            log.debug(
+                "WebView-Seite geladen; sende %s an den Viewer (%d Zeichen)",
+                source,
+                len(text) if isinstance(text, str) else 0,
+            )
+            self._push(payload)
+        else:
+            log.debug("WebView-Seite geladen, aber es liegt keine Render-Nutzlast vor")
         if self.on_ready:
             self.on_ready()
+
+    def _on_load_failed(self, _webview: Any, event: Any, uri: str, error: Any) -> bool:
+        log.error("WebView konnte Seite nicht laden (event=%r uri=%s): %s", event, uri, error)
+        return False
+
+    def _on_web_process_terminated(self, _webview: Any, reason: Any) -> None:
+        log.error("WebKit-Webprozess wurde beendet (Grund: %s)", reason)
 
     def _on_decide_policy(self, _webview: Any, decision: Any, decision_type: Any) -> bool:
         """Nur die eigene Seite darf navigieren - alles andere wird blockiert."""
@@ -206,11 +235,28 @@ class ViewerPage:
             return
         kind = message.get("type")
         if kind == "ready":
+            log.debug("Viewer-JavaScript meldet sich bereit: %s", message)
             if self.on_ready:
                 self.on_ready()
         elif kind == "rendered":
             stats = message.get("stats")
             self.stats = stats if isinstance(stats, dict) else {}
+            payload_text = self._pending.get("text", "") if self._pending else ""
+            payload_chars = len(payload_text) if isinstance(payload_text, str) else 0
+            if message.get("empty") and payload_chars:
+                source = (self._pending or {}).get("path") or (self._pending or {}).get("fileName") or "unbekannt"
+                log.warning(
+                    "Viewer meldet ein leeres Dokument, obwohl %d Zeichen gesendet wurden (%s)",
+                    payload_chars,
+                    source,
+                )
+            else:
+                log.debug(
+                    "Viewer hat Dokument gerendert: leer=%s, Wörter=%s, Überschriften=%s",
+                    message.get("empty"),
+                    self.stats.get("words"),
+                    self.stats.get("headings"),
+                )
             if self.on_rendered:
                 self.on_rendered(message)
         elif kind == "open-external" and message.get("url"):
@@ -245,14 +291,94 @@ class ViewerPage:
     # ---------------------------------------------------------------- Inhalt
 
     def _push(self, payload: dict[str, Any]) -> None:
-        script = f"window.MDViewer && window.MDViewer.load({js_literal(payload)})"
+        # Nicht stillschweigend abbrechen, wenn das lokale Bundle nicht startet.
+        # Der Rueckfallhinweis nutzt textContent und wird nie als HTML interpretiert.
+        script = f"""(() => {{
+  const payload = {js_literal(payload)};
+  const showFailure = (message) => {{
+    const target = document.getElementById('doc');
+    if (!target) return;
+    const paragraph = document.createElement('p');
+    paragraph.textContent = message;
+    while (target.firstChild) target.removeChild(target.firstChild);
+    target.appendChild(paragraph);
+  }};
+  if (!window.MDViewer || typeof window.MDViewer.load !== 'function') {{
+    const message = 'MD Viewer: Das JavaScript-Bundle wurde nicht initialisiert.';
+    showFailure(message);
+    return JSON.stringify({{ ok: false, stage: 'bundle', error: message }});
+  }}
+  try {{
+    const rawResult = window.MDViewer.load(payload);
+    let renderResult = null;
+    try {{
+      renderResult = typeof rawResult === 'string' ? JSON.parse(rawResult) : rawResult;
+    }} catch (_parseError) {{
+      renderResult = {{ rawResult: String(rawResult) }};
+    }}
+    return JSON.stringify({{
+      ok: true,
+      ready: Boolean(window.MDViewer.ready),
+      version: window.MDViewer.version || null,
+      bridgeAvailable: Boolean(window.MDViewer.bridgeAvailable),
+      render: renderResult,
+    }});
+  }} catch (error) {{
+    const detail = error && error.message ? String(error.message) : String(error);
+    const message = 'MD Viewer: Dokument konnte nicht gerendert werden: ' + detail;
+    showFailure(message);
+    return JSON.stringify({{ ok: false, stage: 'render', error: detail }});
+  }}
+}})()"""
         self._last_script = script
-        self.adapter.evaluate(script, self._log_result)
+        self.adapter.evaluate(script, lambda text, error: self._log_result(text, error, payload))
 
     @staticmethod
-    def _log_result(text: str | None, error: Exception | None) -> None:
+    def _log_result(text: str | None, error: Exception | None, payload: dict[str, Any] | None = None) -> None:
+        source = "unbekannt"
+        char_count = 0
+        if payload is not None:
+            source = str(payload.get("path") or payload.get("fileName") or payload.get("kind") or source)
+            value = payload.get("text")
+            char_count = len(value) if isinstance(value, str) else 0
+
         if error is not None:
-            log.warning("JavaScript-Fehler: %s", error)
+            log.warning("Viewer-JavaScript fehlgeschlagen (%s, %d Zeichen): %s", source, char_count, error)
+            return
+        if text is None:
+            log.warning("Viewer-JavaScript lieferte kein Ergebnis (%s)", source)
+            return
+        try:
+            result = json.loads(text)
+        except (TypeError, ValueError):
+            log.debug("Viewer-JavaScript-Ergebnis (%s): %s", source, text)
+            return
+        if not isinstance(result, dict):
+            log.debug("Viewer-JavaScript-Ergebnis (%s): %r", source, result)
+            return
+        if not result.get("ok"):
+            log.warning(
+                "Viewer konnte Dokument nicht rendern (%s, Stufe %s): %s",
+                source,
+                result.get("stage", "unbekannt"),
+                result.get("error", "unbekannter Fehler"),
+            )
+            return
+        if not result.get("ready"):
+            log.warning("Viewer-Bundle ist nicht bereit (%s, Version %s)", source, result.get("version"))
+        if not result.get("bridgeAvailable"):
+            log.warning("Viewer-Nachrichtenkanal fehlt (%s); Render-Rueckmeldungen sind nicht verfuegbar", source)
+        render = result.get("render")
+        if isinstance(render, dict) and render.get("empty") and char_count:
+            log.warning("Viewer meldet leeren Inhalt trotz %d gesendeter Zeichen (%s)", char_count, source)
+        else:
+            log.debug(
+                "Viewer-Auswertung abgeschlossen (%s): Version %s, %d Zeichen, Ergebnis %r",
+                source,
+                result.get("version"),
+                char_count,
+                render,
+            )
 
     def show_payload(self, payload: dict[str, Any]) -> None:
         """Zeigt eine Nutzlast; wartet, bis die Seite geladen ist."""

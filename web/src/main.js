@@ -46,7 +46,8 @@ function parse(value) {
 
 /** Von Python aufgerufene Schnittstelle. */
 window.MDViewer = {
-  version: '1.0.0',
+  // Der Build setzt die Version zentral aus den Projekt-Metadaten ein.
+  version: __MD_VIEWER_VERSION__,
   ready: false,
   bridgeAvailable: bridge.available,
 
@@ -114,6 +115,12 @@ window.MDViewer = {
 
 window.addEventListener('error', (event) => {
   bridge.post({ type: 'error', message: String(event.message ?? event.error ?? 'Unbekannter Fehler') });
+});
+
+window.addEventListener('unhandledrejection', (event) => {
+  const reason = event.reason;
+  const message = reason && reason.message ? String(reason.message) : String(reason ?? 'Unbekannter Fehler');
+  bridge.post({ type: 'error', message: `Unbehandelte JavaScript-Promise: ${message}` });
 });
 
 viewer.applySettings({ theme: 'auto', zoom: 100, tocVisible: true, language: 'de' });

@@ -19,6 +19,9 @@ import { repoRoot, readWebFile, DEMO_PAYLOAD } from './helpers.mjs';
 const bundlePath = path.join(repoRoot, 'web', 'bundle', 'viewer.min.js');
 const hasBundle = existsSync(bundlePath);
 const indexUrl = `file://${path.join(repoRoot, 'web', 'index.html')}`;
+const appSource = readFileSync(path.join(repoRoot, 'src', 'mdviewer', '__init__.py'), 'utf8');
+const appVersion = appSource.match(/^__version__\s*=\s*"([^"]+)"/m)?.[1];
+assert.ok(appVersion, 'MD Viewer-Version fehlt in src/mdviewer/__init__.py');
 
 /**
  * Startet index.html mit dem echten Bundle und zeichnet alle Brueckennachrichten auf.
@@ -78,6 +81,7 @@ test('Bundle laedt und rendert das Dokument (Ende-zu-Ende)', { skip: !hasBundle 
   // Skript ist geladen und die Schnittstelle vorhanden
   assert.equal(typeof win.MDViewer, 'object');
   assert.equal(win.MDViewer.ready, true);
+  assert.equal(win.MDViewer.version, appVersion);
   assert.equal(win.MDViewer.bridgeAvailable, true);
   assert.equal(errors.length, 0, `Fehler im Browserlauf: ${errors.map(String).join(' | ')}`);
 
@@ -117,6 +121,15 @@ test('Vorschaumodus (window.MD_DEMO) rendert ohne Python-Bruecke', { skip: !hasB
   assert.equal(win.MDViewer.ready, true);
   // im Vorschaumodus meldet sich die Seite nicht als "bereit" (kein Python da)
   assert.equal(messages().some((m) => m.type === 'ready'), false);
+  win.close();
+});
+
+test('Unbehandelte Promise-Fehler werden an Python gemeldet', { skip: !hasBundle }, async () => {
+  const { win, messages } = await renderInSimulatedBrowser();
+  const event = new win.Event('unhandledrejection');
+  Object.defineProperty(event, 'reason', { value: new Error('test promise failure') });
+  win.dispatchEvent(event);
+  assert.ok(messages().some((message) => message.type === 'error' && message.message.includes('test promise failure')));
   win.close();
 });
 

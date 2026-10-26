@@ -417,6 +417,26 @@ class ViewerPageTest(ToolkitMixin):
         self.page.request_body_html(got.append)
         self.assertEqual(got, ["<h1>X</h1>"])
 
+    def test_push_prueft_bundle_und_liefert_renderdiagnose(self):
+        self.page.page_loaded = True
+        self.page.show_payload({"kind": "document", "text": "# Titel", "path": "/tmp/titel.md"})
+        script = self.page.webview.last_script()
+        self.assertIn("window.MDViewer.load", script)
+        self.assertIn("JavaScript-Bundle wurde nicht initialisiert", script)
+        self.assertIn("bridgeAvailable", script)
+
+    def test_javascript_diagnose_meldet_fehlendes_bundle(self):
+        report = json.dumps({"ok": False, "stage": "bundle", "error": "Bundle fehlt"})
+        with self.assertLogs("mdviewer.viewer_page", level="WARNING") as captured:
+            ViewerPage._log_result(report, None, {"kind": "document", "text": "# Titel"})
+        self.assertIn("Bundle fehlt", captured.output[0])
+
+    def test_rendered_leer_bei_nichtleerem_text_wird_gemeldet(self):
+        self.page._pending = {"path": "/tmp/titel.md", "text": "# Titel"}
+        with self.assertLogs("mdviewer.viewer_page", level="WARNING") as captured:
+            self.page._handle_message(None, json.dumps({"type": "rendered", "empty": True, "stats": {}}))
+        self.assertIn("leeres Dokument", captured.output[0])
+
     def test_body_html_ohne_geladene_seite(self):
         got = []
         self.page.request_body_html(got.append)
