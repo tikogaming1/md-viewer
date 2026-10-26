@@ -117,6 +117,12 @@ window.addEventListener('error', (event) => {
   bridge.post({ type: 'error', message: String(event.message ?? event.error ?? 'Unbekannter Fehler') });
 });
 
+window.addEventListener('unhandledrejection', (event) => {
+  const reason = event.reason;
+  const message = reason && reason.message ? String(reason.message) : String(reason ?? 'Unbekannter Fehler');
+  bridge.post({ type: 'error', message: `Unbehandelte JavaScript-Promise: ${message}` });
+});
+
 viewer.applySettings({ theme: 'auto', zoom: 100, tocVisible: true, language: 'de' });
 
 window.MDViewer.ready = true;

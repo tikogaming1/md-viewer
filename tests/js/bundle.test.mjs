@@ -124,6 +124,15 @@ test('Vorschaumodus (window.MD_DEMO) rendert ohne Python-Bruecke', { skip: !hasB
   win.close();
 });
 
+test('Unbehandelte Promise-Fehler werden an Python gemeldet', { skip: !hasBundle }, async () => {
+  const { win, messages } = await renderInSimulatedBrowser();
+  const event = new win.Event('unhandledrejection');
+  Object.defineProperty(event, 'reason', { value: new Error('test promise failure') });
+  win.dispatchEvent(event);
+  assert.ok(messages().some((message) => message.type === 'error' && message.message.includes('test promise failure')));
+  win.close();
+});
+
 test('Bundle entfernt unsicheren Inhalt (DOMPurify aktiv)', { skip: !hasBundle }, async () => {
   const { win, doc } = await renderInSimulatedBrowser({
     markdown: `<script>window.__boese = true;</script>

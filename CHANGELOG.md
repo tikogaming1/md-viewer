@@ -4,6 +4,17 @@ Alle nennenswerten Änderungen an MD Viewer. Format angelehnt an
 [Keep a Changelog](https://keepachangelog.com/de/1.1.0/), Versionen folgen
 [semantischer Versionierung](https://semver.org/lang/de/).
 
+## Unveröffentlicht
+
+### Diagnose
+
+- WebView-Ladefehler, beendete WebKit-Prozesse und fehlgeschlagene JavaScript-
+  Auswertungen werden ausdrücklich protokolliert; der Viewer verschluckt eine
+  fehlende Bundle-Initialisierung nicht mehr still und zeigt einen verständlichen
+  Hinweis im Dokumentbereich.
+- CLI-HTML-Exporte melden fehlende Render-Rückmeldungen nach 20 Sekunden und
+  liefern bei Fehlern einen Fehler-Exitcode.
+
 ## [1.1.2] – 2026-10-16
 
 ### Sicherheit

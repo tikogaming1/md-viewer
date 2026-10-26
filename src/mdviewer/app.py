@@ -91,6 +91,8 @@ class ApplicationController:
         self._pending: list[str] = []
         self._export_done = False
         self._export_started = False
+        self._export_timeout_id: Any = None
+        self.exit_code = EXIT_OK
         self.export_source: str | None = None
 
     # ------------------------------------------------------------- Signale
@@ -164,13 +166,48 @@ class ApplicationController:
     def request_export(self, source: str) -> None:
         """CLI-Export: Datei rendern, HTML schreiben, Anwendung beenden."""
         window = self.ensure_window()
+        log.debug("CLI-Export gestartet: %s -> %s", source, self.export_target)
+
+        def stop_timeout() -> None:
+            if self._export_timeout_id is None:
+                return
+            try:
+                self.toolkit.GLib.source_remove(self._export_timeout_id)
+            except Exception:  # pragma: no cover - defensive
+                log.debug("Export-Timeout konnte nicht entfernt werden")
+            self._export_timeout_id = None
+
+        def finish_export(success: bool) -> None:
+            self.exit_code = EXIT_OK if success else EXIT_ERROR
+            if success:
+                log.debug("CLI-Export abgeschlossen: %s", self.export_target)
+            else:
+                log.error("CLI-Export fehlgeschlagen: %s", self.export_target)
+            stop_timeout()
+            self.application.quit()
 
         def after_render(tab: Any) -> None:
             if self._export_done:
                 return
             self._export_done = True
-            window.export_html_to(self.export_target, tab, on_done=lambda ok: self.application.quit())
+            stop_timeout()
+            log.debug("CLI-Export erhielt die Render-Rueckmeldung fuer %s", source)
+            window.export_html_to(self.export_target, tab, on_done=finish_export)
 
+        def on_timeout() -> bool:
+            self._export_timeout_id = None
+            if self._export_done:
+                return False
+            self._export_done = True
+            self.exit_code = EXIT_ERROR
+            log.error(
+                "CLI-Export abgebrochen: WebView meldete innerhalb von 20 Sekunden kein fertiges Rendering (%s)",
+                source,
+            )
+            self.application.quit()
+            return False
+
+        self._export_timeout_id = self.toolkit.GLib.timeout_add_seconds(20, on_timeout)
         window.open_path(source, new_tab=False, on_rendered=after_render)
 
 
@@ -274,7 +311,8 @@ def run(argv: Sequence[str] | None = None) -> int:
         controller._pending.extend(str(Path(p).expanduser()) for p in args.files)  # noqa: SLF001
 
     try:
-        return int(application.run([sys.argv[0]]) or 0)
+        result = int(application.run([sys.argv[0]]) or 0)
+        return result if result else controller.exit_code
     except KeyboardInterrupt:  # pragma: no cover
         return 130
 
